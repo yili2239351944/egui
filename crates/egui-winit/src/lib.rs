@@ -111,6 +111,34 @@ pub struct EventResponse {
 
 // ----------------------------------------------------------------------------
 
+/// OHOS touch screens: what the touch in charge is doing.
+///
+/// A single touch that moves further than [`OHOS_TOUCH_SLOP_POINTS`] points
+/// becomes a drag that scrolls the content (replayed as wheel deltas): a
+/// finger that flicks a list must not press the row it started on. A touch
+/// that lifts within the slop is a tap, replayed as a pointer press and
+/// release. A second touch ends the decision, leaving egui's multi-touch
+/// gestures in charge of the raw touch stream.
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+#[derive(Clone, Copy)]
+enum OhosTouch {
+    /// The screen has no touch in charge.
+    None,
+    /// The touch is down and may still turn out to be a tap. `start` is
+    /// where it went down, in physical pixels.
+    MaybeTap { id: u64, start: (f64, f64) },
+    /// The touch is dragging; every movement scrolls. `last` is the
+    /// position of the previous scroll emission, in physical pixels.
+    Drag { id: u64, last: (f64, f64) },
+    /// More than one touch is down; no tap plays and nothing scrolls.
+    Many,
+}
+
+/// OHOS touch screens: how far a touch may move and still count as a tap,
+/// in points.
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+const OHOS_TOUCH_SLOP_POINTS: f32 = 8.0;
+
 /// Handles the integration between egui and a winit Window.
 ///
 /// Instantiate one of these per viewport/window.
@@ -256,7 +284,17 @@ pub struct State {
     /// Is Some(…) when a touch is being translated to a pointer.
     ///
     /// Only one touch will be interpreted as pointer at any time.
+    #[cfg(not(all(target_os = "linux", target_env = "ohos")))]
     pointer_touch_id: Option<u64>,
+
+    /// OHOS touch screens: the tap-versus-scroll decision for the touch in
+    /// charge.
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    ohos_touch: OhosTouch,
+
+    /// OHOS touch screens: how many touches are on the screen right now.
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    ohos_touches_active: u32,
 
     #[cfg(feature = "accesskit")]
     pub accesskit: Option<accesskit_winit::Adapter>,
@@ -647,7 +685,13 @@ impl State {
             pending_image_copy: None,
 
             simulate_touch_screen: false,
+            #[cfg(not(all(target_os = "linux", target_env = "ohos")))]
             pointer_touch_id: None,
+
+            #[cfg(all(target_os = "linux", target_env = "ohos"))]
+            ohos_touch: OhosTouch::None,
+            #[cfg(all(target_os = "linux", target_env = "ohos"))]
+            ohos_touches_active: 0,
 
             #[cfg(feature = "accesskit")]
             accesskit: None,
@@ -2976,8 +3020,15 @@ impl State {
                 None => None,
             },
         });
+        // OHOS touch screens replace the touch-to-pointer translation with a
+        // tap-versus-scroll decision: a finger that drags scrolls the content
+        // and never presses what it started on.
+        #[cfg(all(target_os = "linux", target_env = "ohos"))]
+        self.on_ohos_touch(window, touch, pixels_per_point);
+
         // If we're not yet translating a touch or we're translating this very
         // touch …
+        #[cfg(not(all(target_os = "linux", target_env = "ohos")))]
         if self.pointer_touch_id.is_none() || self.pointer_touch_id.unwrap_or_default() == touch.id
         {
             // … emit PointerButton resp. PointerMoved events to emulate mouse
@@ -3012,6 +3063,108 @@ impl State {
                 }
             }
         }
+    }
+
+    /// OHOS touch screens: the tap-versus-scroll decision for one touch.
+    ///
+    /// The raw `Event::Touch` has already been emitted; this replaces the
+    /// stock touch-to-pointer translation (see [`Self::on_touch`]): a touch
+    /// that lifts without moving far is replayed as a pointer click, and a
+    /// touch that drags scrolls the content with wheel deltas, the finger
+    /// keeping the direction of the OHOS system scroll. While a drag runs the
+    /// pointer follows the finger, because the app routes wheel input by the
+    /// pointer's position; it stays where the finger lifted.
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    fn on_ohos_touch(
+        &mut self,
+        window: &Window,
+        touch: &winit::event::Touch,
+        pixels_per_point: f32,
+    ) {
+        let id = touch.id;
+        let (x, y) = (touch.location.x, touch.location.y);
+        match touch.phase {
+            winit::event::TouchPhase::Started => {
+                self.ohos_touches_active = self.ohos_touches_active.saturating_add(1);
+                self.ohos_touch = if self.ohos_touches_active == 1 {
+                    OhosTouch::MaybeTap { id, start: (x, y) }
+                } else {
+                    OhosTouch::Many
+                };
+            },
+            winit::event::TouchPhase::Moved => match self.ohos_touch {
+                OhosTouch::MaybeTap {
+                    id: tap_id,
+                    start: (start_x, start_y),
+                } if tap_id == id => {
+                    let slop = f64::from(OHOS_TOUCH_SLOP_POINTS * pixels_per_point);
+                    let (dx, dy) = (x - start_x, y - start_y);
+                    if dx * dx + dy * dy > slop * slop {
+                        // The touch became a drag: replay the movement so far
+                        // as one scroll and keep following the finger.
+                        self.ohos_touch = OhosTouch::Drag { id, last: (x, y) };
+                        self.on_cursor_moved(window, touch.location);
+                        self.on_ohos_touch_scroll(window, dx, dy);
+                    }
+                },
+                OhosTouch::Drag {
+                    id: drag_id,
+                    last: (last_x, last_y),
+                } if drag_id == id => {
+                    let (dx, dy) = (x - last_x, y - last_y);
+                    self.ohos_touch = OhosTouch::Drag { id, last: (x, y) };
+                    self.on_cursor_moved(window, touch.location);
+                    self.on_ohos_touch_scroll(window, dx, dy);
+                },
+                _ => {},
+            },
+            winit::event::TouchPhase::Ended => {
+                self.ohos_touches_active = self.ohos_touches_active.saturating_sub(1);
+                if let OhosTouch::MaybeTap { id: tap_id, .. } = self.ohos_touch {
+                    if tap_id == id {
+                        // The touch stayed put: a tap. Replay it as a pointer
+                        // press and release at the lift position.
+                        self.on_cursor_moved(window, touch.location);
+                        self.on_mouse_button_input(
+                            winit::event::ElementState::Pressed,
+                            winit::event::MouseButton::Left,
+                        );
+                        self.on_mouse_button_input(
+                            winit::event::ElementState::Released,
+                            winit::event::MouseButton::Left,
+                        );
+                        log::debug!("egui-winit: ohos touch tap at ({x:.1}, {y:.1}) px");
+                        // The pointer should vanish completely to not get any
+                        // hover effects
+                        self.pointer_pos_in_points = None;
+                        self.egui_input.events.push(egui::Event::PointerGone);
+                    }
+                }
+            },
+            winit::event::TouchPhase::Cancelled => {
+                self.ohos_touches_active = self.ohos_touches_active.saturating_sub(1);
+            },
+        }
+        if self.ohos_touches_active == 0 {
+            self.ohos_touch = OhosTouch::None;
+        }
+    }
+
+    /// OHOS touch screens: one drag movement, replayed as a wheel scroll of
+    /// the same direction and length.
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    fn on_ohos_touch_scroll(&mut self, window: &Window, dx: f64, dy: f64) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        log::debug!("egui-winit: ohos touch scroll ({dx:.1}, {dy:.1}) px");
+        self.on_mouse_wheel(
+            window,
+            winit::event::MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(
+                dx, dy,
+            )),
+            winit::event::TouchPhase::Moved,
+        );
     }
 
     fn on_mouse_wheel(
