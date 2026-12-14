@@ -181,7 +181,7 @@ pollster = { workspace = true, optional = true } # needed for wgpu
 # optional native, but NOT on OpenHarmony: the OHOS integration in
 # `native/ohos_integration.rs` talks to EGL directly, so glutin (and its
 # wayland/x11/wgl backends) is not built for `*-linux-ohos` targets at all.
-[target.'cfg(all(not(target_arch = "wasm32"), not(all(target_os = "linux", target_env = "ohos")))).dependencies]
+[target.'cfg(all(not(target_arch = "wasm32"), not(all(target_os = "linux", target_env = "ohos"))))'.dependencies]
 glutin = { workspace = true, optional = true, default-features = false, features = ["egl", "wgl"] }
 glutin-winit = { workspace = true, optional = true, default-features = false, features = [
   "egl",
