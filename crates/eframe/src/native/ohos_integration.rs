@@ -378,13 +378,13 @@ struct OhosRunning<'app> {
     surface: Option<egl::EglSurface>,
 }
 
-impl<'app> OhosGlowWinitApp<'app> {
+impl OhosGlowWinitApp<'static> {
     pub fn new(
         event_loop: &EventLoop<UserEvent>,
         app_name: &str,
         native_options: NativeOptions,
         egui_ctx: Option<egui::Context>,
-        app_creator: AppCreator<'app>,
+        app_creator: AppCreator<'static>,
     ) -> Self {
         profiling::function_scope!();
         Self {

@@ -310,7 +310,7 @@ pub(crate) fn maybe_attach_inspection_plugin(_ctx: &egui::Context, _label: Optio
 pub fn run_native(
     app_name: &str,
     native_options: NativeOptions,
-    app_creator: AppCreator<'_>,
+    app_creator: AppCreator<'static>,
 ) -> Result {
     run_native_ext(app_name, native_options, None, app_creator)
 }
@@ -329,7 +329,7 @@ pub fn run_native_ext(
     app_name: &str,
     mut native_options: NativeOptions,
     egui_ctx: Option<egui::Context>,
-    app_creator: AppCreator<'_>,
+    app_creator: AppCreator<'static>,
 ) -> Result {
     let renderer = init_native(app_name, &mut native_options);
 

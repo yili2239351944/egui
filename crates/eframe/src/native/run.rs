@@ -487,7 +487,7 @@ pub fn run_glow(
     app_name: &str,
     native_options: epi::NativeOptions,
     egui_ctx: Option<egui::Context>,
-    app_creator: epi::AppCreator<'_>,
+    app_creator: epi::AppCreator<'static>,
 ) -> Result {
     #[cfg(all(target_os = "linux", target_env = "ohos"))]
     return run_glow_ohos(app_name, native_options, egui_ctx, app_creator);
@@ -534,7 +534,7 @@ fn run_glow_ohos(
     app_name: &str,
     mut native_options: epi::NativeOptions,
     egui_ctx: Option<egui::Context>,
-    app_creator: epi::AppCreator<'_>,
+    app_creator: epi::AppCreator<'static>,
 ) -> Result {
     use super::ohos_integration::OhosGlowWinitApp;
 
