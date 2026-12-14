@@ -946,7 +946,11 @@ impl Frame {
         };
 
         cfg_select! {
-            all(any(feature = "wayland", feature = "x11"), target_os = "linux") => {
+            all(
+                any(feature = "wayland", feature = "x11"),
+                target_os = "linux",
+                not(target_env = "ohos")
+            ) => {
                 use winit::platform::startup_notify::WindowExtStartupNotify as _;
                 if let Err(err) = window.request_activation_token() {
                     log::debug!("request_activation_token failed: {err}");

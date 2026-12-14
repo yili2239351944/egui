@@ -27,6 +27,9 @@ use winit::{
 
 use egui::{ViewportId, ViewportInfo};
 use egui_winit::ActionRequested;
+#[cfg(feature = "accesskit")]
+use egui_winit::accesskit_winit;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use super::{
     epi_integration,
@@ -375,13 +378,13 @@ struct OhosRunning<'app> {
     surface: Option<egl::EglSurface>,
 }
 
-impl OhosGlowWinitApp<'_> {
+impl<'app> OhosGlowWinitApp<'app> {
     pub fn new(
         event_loop: &EventLoop<UserEvent>,
         app_name: &str,
         native_options: NativeOptions,
         egui_ctx: Option<egui::Context>,
-        app_creator: AppCreator<'_>,
+        app_creator: AppCreator<'app>,
     ) -> Self {
         profiling::function_scope!();
         Self {
