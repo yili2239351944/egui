@@ -215,7 +215,11 @@ pub use native::run::EframeWinitApplication;
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
 pub use native::viewport_hooks::ViewportHooks;
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+#[cfg(not(any(
+    target_arch = "wasm32",
+    target_os = "ios",
+    all(target_os = "linux", target_env = "ohos")
+)))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
 pub use native::run::EframePumpStatus;
 
@@ -390,6 +394,7 @@ pub fn run_native_ext(
 ///
 /// See the `external_eventloop` example for a more complete example.
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(all(target_os = "linux", target_env = "ohos")))]
 #[cfg(any(feature = "glow", feature = "wgpu_no_default_features"))]
 pub fn create_native<'a>(
     app_name: &str,
@@ -534,11 +539,19 @@ pub enum Error {
     WinitEventLoop(winit::error::EventLoopError),
 
     /// An error from [`glutin`] when using [`glow`].
-    #[cfg(all(feature = "glow", not(target_arch = "wasm32")))]
+    #[cfg(all(
+        feature = "glow",
+        not(target_arch = "wasm32"),
+        not(all(target_os = "linux", target_env = "ohos"))
+    ))]
     Glutin(glutin::error::Error),
 
     /// An error from [`glutin`] when using [`glow`].
-    #[cfg(all(feature = "glow", not(target_arch = "wasm32")))]
+    #[cfg(all(
+        feature = "glow",
+        not(target_arch = "wasm32"),
+        not(all(target_os = "linux", target_env = "ohos"))
+    ))]
     NoGlutinConfigs(glutin::config::ConfigTemplate, Box<dyn core::error::Error>),
 
     /// An error from [`glutin`] when using [`glow`].
@@ -568,7 +581,11 @@ impl From<winit::error::EventLoopError> for Error {
     }
 }
 
-#[cfg(all(feature = "glow", not(target_arch = "wasm32")))]
+#[cfg(all(
+    feature = "glow",
+    not(target_arch = "wasm32"),
+    not(all(target_os = "linux", target_env = "ohos"))
+))]
 impl From<glutin::error::Error> for Error {
     #[inline]
     fn from(err: glutin::error::Error) -> Self {
@@ -607,12 +624,20 @@ impl core::fmt::Display for Error {
                 write!(f, "winit EventLoopError: {err}")
             }
 
-            #[cfg(all(feature = "glow", not(target_arch = "wasm32")))]
+            #[cfg(all(
+                feature = "glow",
+                not(target_arch = "wasm32"),
+                not(all(target_os = "linux", target_env = "ohos"))
+            ))]
             Self::Glutin(err) => {
                 write!(f, "glutin error: {err}")
             }
 
-            #[cfg(all(feature = "glow", not(target_arch = "wasm32")))]
+            #[cfg(all(
+                feature = "glow",
+                not(target_arch = "wasm32"),
+                not(all(target_os = "linux", target_env = "ohos"))
+            ))]
             Self::NoGlutinConfigs(template, err) => {
                 write!(
                     f,

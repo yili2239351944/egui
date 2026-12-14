@@ -239,3 +239,23 @@ The canonical immutable winit pin and lock are now aligned. Managed `canonical-l
 identity change was the qualified local winit source becoming its exact canonical Git revision.
 Consumer egui-family pins and their canonical locks remain a separate landing step.
 | E28 | on `craft/interact-enabled` | egui | `Popup::swallow_outside_press` (and `Memory::swallow_presses_outside`, `Memory::allow_presses_in` underneath): while an opted-in popup is shown, a primary-button press outside it reaches no widget and neither does its release, so the press that closes a popup does nothing else; presses on the popup's anchor widget, in rects given to `allow_presses_in`, and with other buttons go through; default behaviour unchanged | upstreamable | craft-ui `Menu` popup, `MenuBar`, `ContextMenu` |
+
+
+## OpenHarmony (the `ohos` branch)
+
+The `ohos` branch adds the OpenHarmony window backend on top of the patches above, for
+`aarch64-unknown-linux-ohos`. The winit fork (`yili2239351944/winit`, branch `ohos`, 0.30.13)
+provides the OHOS event loop and the XComponent window; glutin does not build for OHOS, so
+eframe renders through direct EGL.
+
+| File | Change |
+|---|---|
+| `crates/eframe/Cargo.toml` | glutin (and its wayland/x11/wgl backends) is not built at all for `*-linux-ohos` targets; nothing else changes |
+| `crates/eframe/src/lib.rs` | OHOS cfg-gates: `EframePumpStatus` and `create_native` stay away (no `run_on_demand`/pump on OHOS), and the glutin `Error` variants (`Glutin`, `NoGlutinConfigs`) with their `From`/`Display` arms are not compiled |
+| `crates/eframe/src/native/mod.rs` | `ohos_integration` instead of `glow_integration` on OHOS |
+| `crates/eframe/src/native/run.rs` | `run_glow`/`run_wgpu` dispatch to the OHOS paths; `run_ohos` registers the wrapped app with `EventLoop::run_app_openharmony` (register-and-return; the ability framework drives the callbacks) |
+| `crates/eframe/src/native/ohos_integration.rs` | new: `OhosGlowWinitApp` (`WinitApp`) with a direct-EGL context/surface lifecycle (resume creates the surface, suspend destroys it), reusing `EpiIntegration`, `create_egui_context`, file storage and the epi `Frame`; single root viewport |
+
+Only `eframe` changes; egui, egui-winit, egui_glow and the rest of the workspace are as in the
+base. PdfCraft's M4 wrapper (in the pdfcraft-ohos-preflight tree) drives this through
+`eframe::run_native` with the glow renderer.

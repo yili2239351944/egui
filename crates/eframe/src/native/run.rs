@@ -63,7 +63,10 @@ fn create_event_loop(native_options: &mut epi::NativeOptions) -> Result<EventLoo
 ///
 /// We reuse the event-loop so we can support closing and opening an eframe window
 /// multiple times. This is just a limitation of winit.
-#[cfg(not(target_os = "ios"))]
+#[cfg(all(
+    not(target_os = "ios"),
+    not(all(target_os = "linux", target_env = "ohos"))
+))]
 fn with_event_loop<R>(
     mut native_options: epi::NativeOptions,
     f: impl FnOnce(&mut EventLoop<UserEvent>, epi::NativeOptions) -> R,
@@ -253,7 +256,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         // Throttle any already-scheduled repaints for invisible windows
         // to avoid busy-looping. If no repaint was requested by the app,
         // the window will simply sleep.
-        // See: https://github.com/emilk/egui/issues/7776
+        // See https://github.com/emilk/egui/issues/7776
         if !invisible_window_ids.is_empty() {
             let next_paint = Instant::now() + INVISIBLE_WINDOW_REPAINT_INTERVAL;
             for window_id in &invisible_window_ids {
@@ -372,7 +375,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         {
                             // Throttle repaints for invisible windows to prevent
                             // high CPU usage on Windows.
-                            // See: https://github.com/emilk/egui/issues/7776
+                            // See https://github.com/emilk/egui/issues/7776
                             let when = if let Some(window) = self.winit_app.window(window_id)
                                 && is_invisible_or_minimized(&window)
                             {
@@ -430,7 +433,10 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(all(
+    not(target_os = "ios"),
+    not(all(target_os = "linux", target_env = "ohos"))
+))]
 fn run_and_return(event_loop: &mut EventLoop<UserEvent>, winit_app: impl WinitApp) -> Result {
     use winit::platform::run_on_demand::EventLoopExtRunOnDemand as _;
 
@@ -442,6 +448,7 @@ fn run_and_return(event_loop: &mut EventLoop<UserEvent>, winit_app: impl WinitAp
     app.return_result
 }
 
+#[cfg(not(all(target_os = "linux", target_env = "ohos")))]
 fn run_and_exit(event_loop: EventLoop<UserEvent>, winit_app: impl WinitApp) -> Result {
     log::trace!("Entering the winit event loop (run_app)…");
 
@@ -453,10 +460,49 @@ fn run_and_exit(event_loop: EventLoop<UserEvent>, winit_app: impl WinitApp) -> R
     Ok(())
 }
 
+/// Run a [`WinitApp`] on the OpenHarmony ability event loop.
+///
+/// The OHOS backend is register-and-return: this registers the wrapped app
+/// with the ability framework and returns immediately; the app is then driven
+/// by OHOS main-thread callbacks for the rest of the process lifetime.
+/// The returned [`Result`] reflects registration errors only.
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+fn run_ohos(event_loop: EventLoop<UserEvent>, winit_app: impl WinitApp + 'static) -> Result {
+    use winit::platform::ohos::EventLoopExtOpenHarmony as _;
+
+    profiling::function_scope!();
+
+    log::trace!("Registering the eframe app with the OHOS ability framework…");
+
+    // `run_and_return: false` — OHOS has no `run_on_demand`, so exiting
+    // saves state and terminates the process instead of unwinding the loop.
+    let app = WinitAppWrapper::new(winit_app, false);
+    Ok(event_loop.run_app_openharmony(app)?)
+}
+
 // ----------------------------------------------------------------------------
 
 #[cfg(feature = "glow")]
 pub fn run_glow(
+    app_name: &str,
+    native_options: epi::NativeOptions,
+    egui_ctx: Option<egui::Context>,
+    app_creator: epi::AppCreator<'_>,
+) -> Result {
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    return run_glow_ohos(app_name, native_options, egui_ctx, app_creator);
+
+    #[cfg(not(all(target_os = "linux", target_env = "ohos")))]
+    run_glow_default(app_name, native_options, egui_ctx, app_creator)
+}
+
+/// The original glutin-based glow entry point, for every platform except
+/// OpenHarmony (see [`run_glow_ohos`]).
+#[cfg(all(
+    feature = "glow",
+    not(all(target_os = "linux", target_env = "ohos"))
+))]
+fn run_glow_default(
     app_name: &str,
     mut native_options: epi::NativeOptions,
     egui_ctx: Option<egui::Context>,
@@ -479,7 +525,33 @@ pub fn run_glow(
     run_and_exit(event_loop, glow_eframe)
 }
 
-#[cfg(feature = "glow")]
+/// OpenHarmony glow entry point: direct-EGL rendering without glutin.
+#[cfg(all(
+    feature = "glow",
+    all(target_os = "linux", target_env = "ohos")
+))]
+fn run_glow_ohos(
+    app_name: &str,
+    mut native_options: epi::NativeOptions,
+    egui_ctx: Option<egui::Context>,
+    app_creator: epi::AppCreator<'_>,
+) -> Result {
+    use super::ohos_integration::OhosGlowWinitApp;
+
+    profiling::function_scope!();
+
+    // The OHOS event loop requires no `run_and_return` handling: it is
+    // register-and-return, so we always hand it a fresh event loop.
+    let event_loop = create_event_loop(&mut native_options)?;
+    let glow_eframe =
+        OhosGlowWinitApp::new(&event_loop, app_name, native_options, egui_ctx, app_creator);
+    run_ohos(event_loop, glow_eframe)
+}
+
+#[cfg(all(
+    feature = "glow",
+    not(all(target_os = "linux", target_env = "ohos"))
+))]
 pub fn create_glow<'a>(
     app_name: &str,
     native_options: epi::NativeOptions,
@@ -496,6 +568,25 @@ pub fn create_glow<'a>(
 
 #[cfg(feature = "wgpu_no_default_features")]
 pub fn run_wgpu(
+    app_name: &str,
+    native_options: epi::NativeOptions,
+    egui_ctx: Option<egui::Context>,
+    app_creator: epi::AppCreator<'_>,
+) -> Result {
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    return run_wgpu_ohos(app_name, native_options, egui_ctx, app_creator);
+
+    #[cfg(not(all(target_os = "linux", target_env = "ohos")))]
+    run_wgpu_default(app_name, native_options, egui_ctx, app_creator)
+}
+
+/// The original wgpu entry point, for every platform except OpenHarmony
+/// (see [`run_wgpu_ohos`]).
+#[cfg(all(
+    feature = "wgpu_no_default_features",
+    not(all(target_os = "linux", target_env = "ohos"))
+))]
+fn run_wgpu_default(
     app_name: &str,
     mut native_options: epi::NativeOptions,
     egui_ctx: Option<egui::Context>,
@@ -516,6 +607,26 @@ pub fn run_wgpu(
     let wgpu_eframe =
         WgpuWinitApp::new(&event_loop, app_name, native_options, egui_ctx, app_creator);
     run_and_exit(event_loop, wgpu_eframe)
+}
+
+/// OpenHarmony wgpu entry point.
+///
+/// The wgpu renderer is not supported on OpenHarmony (yet): surface creation
+/// has not been brought up on the OHOS XComponent. Fail with [`crate::Error::AppCreation`]
+/// so callers (and `Renderer::Auto` users) can fall back to the glow renderer.
+#[cfg(all(
+    feature = "wgpu_no_default_features",
+    all(target_os = "linux", target_env = "ohos")
+))]
+fn run_wgpu_ohos(
+    _app_name: &str,
+    _native_options: epi::NativeOptions,
+    _egui_ctx: Option<egui::Context>,
+    _app_creator: epi::AppCreator<'_>,
+) -> Result {
+    Err(crate::Error::AppCreation(Box::from(
+        "the wgpu renderer is not supported on OpenHarmony yet; use the glow renderer",
+    )))
 }
 
 #[cfg(feature = "wgpu_no_default_features")]
@@ -606,7 +717,10 @@ impl<'a> EframeWinitApplication<'a> {
     ///
     /// This is useful when your [`EventLoop`] is not the main event loop for your application.
     /// See the `external_eventloop_async` example.
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(all(
+        not(target_os = "ios"),
+        not(all(target_os = "linux", target_env = "ohos"))
+    ))]
     pub fn pump_eframe_app(
         &mut self,
         event_loop: &mut EventLoop<UserEvent>,
@@ -624,7 +738,10 @@ impl<'a> EframeWinitApplication<'a> {
 /// Either an exit code or a [`ControlFlow`] from the [`ActiveEventLoop`].
 ///
 /// The result of [`EframeWinitApplication::pump_eframe_app`].
-#[cfg(not(target_os = "ios"))]
+#[cfg(all(
+    not(target_os = "ios"),
+    not(all(target_os = "linux", target_env = "ohos"))
+))]
 pub enum EframePumpStatus {
     /// The final state of the [`ControlFlow`] after all events have been dispatched
     ///
