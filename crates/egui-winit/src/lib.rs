@@ -3192,7 +3192,8 @@ impl State {
             not(target_os = "android"),
             not(target_os = "emscripten"),
             not(target_os = "redox"),
-            any(feature = "x11", feature = "wayland")
+            any(feature = "x11", feature = "wayland"),
+            not(all(target_os = "linux", target_env = "ohos"))
         ))]
         {
             use winit::platform::latin_layout::KeyEventExtLatinLayout as _;
@@ -3906,7 +3907,8 @@ fn latin_key(
     not(target_os = "android"),
     not(target_os = "emscripten"),
     not(target_os = "redox"),
-    any(feature = "x11", feature = "wayland")
+    any(feature = "x11", feature = "wayland"),
+    not(all(target_os = "linux", target_env = "ohos"))
 ))]
 fn latin_key(
     event: &winit::event::KeyEvent,
@@ -3930,7 +3932,8 @@ fn latin_key(
         not(target_os = "android"),
         not(target_os = "emscripten"),
         not(target_os = "redox"),
-        any(feature = "x11", feature = "wayland")
+        any(feature = "x11", feature = "wayland"),
+        not(all(target_os = "linux", target_env = "ohos"))
     )
 )))]
 fn latin_key(
@@ -4856,7 +4859,11 @@ pub fn create_winit_window_attributes(
     // The variables are cleared once read, per the startup-notification
     // spec: a token is single-use, and leaving it in the environment would
     // have every later window — and every child process — replay it.
-    #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+    #[cfg(all(
+        target_os = "linux",
+        not(all(target_os = "linux", target_env = "ohos")),
+        any(feature = "wayland", feature = "x11")
+    ))]
     {
         use winit::platform::startup_notify::{
             WindowAttributesExtStartupNotify as _, reset_activation_token_env,
@@ -4873,7 +4880,7 @@ pub fn create_winit_window_attributes(
         }
     }
 
-    #[cfg(all(feature = "x11", target_os = "linux"))]
+    #[cfg(all(feature = "x11", target_os = "linux", not(all(target_os = "linux", target_env = "ohos"))))]
     {
         use winit::platform::x11::WindowAttributesExtX11 as _;
         if let Some(window_type) = _window_type {
