@@ -116,20 +116,25 @@ pub struct EventResponse {
 /// A single touch that moves further than [`OHOS_TOUCH_SLOP_POINTS`] points
 /// becomes a drag that scrolls the content (replayed as wheel deltas): a
 /// finger that flicks a list must not press the row it started on. A touch
-/// that lifts within the slop is a tap, replayed as a pointer press and
-/// release. A second touch ends the decision, leaving egui's multi-touch
-/// gestures in charge of the raw touch stream.
+/// that stays down for [`OHOS_TOUCH_LONG_PRESS_MS`] before it drags becomes a
+/// pointer drag instead, so text selection and drag-to-move work on the touch
+/// screen. A touch that lifts within the slop is a tap, replayed as a pointer
+/// press and release. A second touch ends the decision, leaving egui's
+/// multi-touch gestures in charge of the raw touch stream.
 #[cfg(all(target_os = "linux", target_env = "ohos"))]
 #[derive(Clone, Copy)]
 enum OhosTouch {
     /// The screen has no touch in charge.
     None,
-    /// The touch is down and may still turn out to be a tap. `start` is
-    /// where it went down, in physical pixels.
-    MaybeTap { id: u64, start: (f64, f64) },
+    /// The touch is down and may still turn out to be a tap or a long press.
+    /// `start` is where it went down, in physical pixels; `down_at` is when.
+    MaybeTap { id: u64, start: (f64, f64), down_at: std::time::Instant },
     /// The touch is dragging; every movement scrolls. `last` is the
     /// position of the previous scroll emission, in physical pixels.
     Drag { id: u64, last: (f64, f64) },
+    /// A long press turned the touch into a pointer drag: the pointer was
+    /// pressed where the finger went down and follows it until the lift.
+    Pointing { id: u64 },
     /// More than one touch is down; no tap plays and nothing scrolls.
     Many,
 }
@@ -138,6 +143,11 @@ enum OhosTouch {
 /// in points.
 #[cfg(all(target_os = "linux", target_env = "ohos"))]
 const OHOS_TOUCH_SLOP_POINTS: f32 = 8.0;
+
+/// OHOS touch screens: how long a touch stays down before its drag becomes a
+/// pointer drag (a text selection) instead of a scroll, in milliseconds.
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+const OHOS_TOUCH_LONG_PRESS_MS: u128 = 600;
 
 /// Handles the integration between egui and a winit Window.
 ///
@@ -295,6 +305,16 @@ pub struct State {
     /// OHOS touch screens: how many touches are on the screen right now.
     #[cfg(all(target_os = "linux", target_env = "ohos"))]
     ohos_touches_active: u32,
+
+    /// OHOS touch screens: pointer buttons held right now. A held button is a
+    /// mouse or touchpad drag, and the duplicate touch stream must not scroll.
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    ohos_pointer_down: u32,
+
+    /// OHOS touch screens: when the last pointer button went down. A touch
+    /// that lifts right after one is its duplicate, not a tap.
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    ohos_last_pointer_press: Option<std::time::Instant>,
 
     #[cfg(feature = "accesskit")]
     pub accesskit: Option<accesskit_winit::Adapter>,
@@ -692,6 +712,10 @@ impl State {
             ohos_touch: OhosTouch::None,
             #[cfg(all(target_os = "linux", target_env = "ohos"))]
             ohos_touches_active: 0,
+            #[cfg(all(target_os = "linux", target_env = "ohos"))]
+            ohos_pointer_down: 0,
+            #[cfg(all(target_os = "linux", target_env = "ohos"))]
+            ohos_last_pointer_press: None,
 
             #[cfg(feature = "accesskit")]
             accesskit: None,
@@ -2918,6 +2942,15 @@ impl State {
         state: winit::event::ElementState,
         button: winit::event::MouseButton,
     ) {
+        #[cfg(all(target_os = "linux", target_env = "ohos"))]
+        {
+            if state == winit::event::ElementState::Pressed {
+                self.ohos_pointer_down = self.ohos_pointer_down.saturating_add(1);
+                self.ohos_last_pointer_press = Some(std::time::Instant::now());
+            } else {
+                self.ohos_pointer_down = self.ohos_pointer_down.saturating_sub(1);
+            }
+        }
         if let Some(pos) = self.pointer_pos_in_points
             && let Some(button) = translate_mouse_button(button)
         {
@@ -3086,25 +3119,47 @@ impl State {
         match touch.phase {
             winit::event::TouchPhase::Started => {
                 self.ohos_touches_active = self.ohos_touches_active.saturating_add(1);
-                self.ohos_touch = if self.ohos_touches_active == 1 {
-                    OhosTouch::MaybeTap { id, start: (x, y) }
+                if self.ohos_touches_active == 1 {
+                    self.ohos_touch = OhosTouch::MaybeTap { id, start: (x, y), down_at: std::time::Instant::now() };
                 } else {
-                    OhosTouch::Many
-                };
+                    // A second finger ends a long-press drag without a lift.
+                    if let OhosTouch::Pointing { .. } = self.ohos_touch {
+                        self.on_mouse_button_input(winit::event::ElementState::Released, winit::event::MouseButton::Left);
+                    }
+                    self.ohos_touch = OhosTouch::Many;
+                }
             },
             winit::event::TouchPhase::Moved => match self.ohos_touch {
                 OhosTouch::MaybeTap {
                     id: tap_id,
                     start: (start_x, start_y),
+                    down_at,
                 } if tap_id == id => {
                     let slop = f64::from(OHOS_TOUCH_SLOP_POINTS * pixels_per_point);
                     let (dx, dy) = (x - start_x, y - start_y);
                     if dx * dx + dy * dy > slop * slop {
-                        // The touch became a drag: replay the movement so far
-                        // as one scroll and keep following the finger.
-                        self.ohos_touch = OhosTouch::Drag { id, last: (x, y) };
-                        self.on_cursor_moved(window, touch.location);
-                        self.on_ohos_touch_scroll(window, dx, dy);
+                        if self.ohos_pointer_down > 0 {
+                            // A mouse or touchpad drag is running: this touch is its
+                            // duplicate, and the drag (a text selection, a moved item)
+                            // owns the gesture. Follow the pointer, but never scroll
+                            // the content out from under the drag.
+                            self.ohos_touch = OhosTouch::Drag { id, last: (x, y) };
+                            self.on_cursor_moved(window, touch.location);
+                        } else if down_at.elapsed().as_millis() >= OHOS_TOUCH_LONG_PRESS_MS {
+                            // A long press starts a pointer drag: the touch selects text
+                            // or moves content the way a mouse drag does. The press
+                            // lands where the finger went down.
+                            self.ohos_touch = OhosTouch::Pointing { id };
+                            self.on_cursor_moved(window, winit::dpi::PhysicalPosition::new(start_x, start_y));
+                            self.on_mouse_button_input(winit::event::ElementState::Pressed, winit::event::MouseButton::Left);
+                            self.on_cursor_moved(window, touch.location);
+                        } else {
+                            // The touch became a drag: replay the movement so far
+                            // as one scroll and keep following the finger.
+                            self.ohos_touch = OhosTouch::Drag { id, last: (x, y) };
+                            self.on_cursor_moved(window, touch.location);
+                            self.on_ohos_touch_scroll(window, dx, dy);
+                        }
                     }
                 },
                 OhosTouch::Drag {
@@ -3114,35 +3169,48 @@ impl State {
                     let (dx, dy) = (x - last_x, y - last_y);
                     self.ohos_touch = OhosTouch::Drag { id, last: (x, y) };
                     self.on_cursor_moved(window, touch.location);
-                    self.on_ohos_touch_scroll(window, dx, dy);
+                    if self.ohos_pointer_down == 0 {
+                        self.on_ohos_touch_scroll(window, dx, dy);
+                    }
+                },
+                OhosTouch::Pointing { id: point_id } if point_id == id => {
+                    self.on_cursor_moved(window, touch.location);
                 },
                 _ => {},
             },
             winit::event::TouchPhase::Ended => {
                 self.ohos_touches_active = self.ohos_touches_active.saturating_sub(1);
-                if let OhosTouch::MaybeTap { id: tap_id, .. } = self.ohos_touch {
-                    if tap_id == id {
-                        // The touch stayed put: a tap. Replay it as a pointer
-                        // press and release at the lift position.
-                        self.on_cursor_moved(window, touch.location);
-                        self.on_mouse_button_input(
-                            winit::event::ElementState::Pressed,
-                            winit::event::MouseButton::Left,
-                        );
-                        self.on_mouse_button_input(
-                            winit::event::ElementState::Released,
-                            winit::event::MouseButton::Left,
-                        );
-                        log::debug!("egui-winit: ohos touch tap at ({x:.1}, {y:.1}) px");
-                        // The pointer should vanish completely to not get any
-                        // hover effects
-                        self.pointer_pos_in_points = None;
-                        self.egui_input.events.push(egui::Event::PointerGone);
-                    }
+                match self.ohos_touch {
+                    OhosTouch::MaybeTap { id: tap_id, .. } if tap_id == id => {
+                        // A pointer click in the last moment is this touch's duplicate
+                        // (2-in-1 touchpads report both streams), not a second tap.
+                        let duplicate = self.ohos_last_pointer_press.is_some_and(|at| at.elapsed().as_millis() < 300);
+                        if !duplicate {
+                            // The touch stayed put: a tap. Replay it as a pointer
+                            // press and release at the lift position.
+                            self.on_cursor_moved(window, touch.location);
+                            self.on_mouse_button_input(winit::event::ElementState::Pressed, winit::event::MouseButton::Left);
+                            self.on_mouse_button_input(winit::event::ElementState::Released, winit::event::MouseButton::Left);
+                            log::debug!("egui-winit: ohos touch tap at ({x:.1}, {y:.1}) px");
+                            // The pointer should vanish completely to not get any
+                            // hover effects
+                            self.pointer_pos_in_points = None;
+                            self.egui_input.events.push(egui::Event::PointerGone);
+                        }
+                    },
+                    OhosTouch::Pointing { id: point_id } if point_id == id => {
+                        self.on_mouse_button_input(winit::event::ElementState::Released, winit::event::MouseButton::Left);
+                    },
+                    _ => {},
                 }
             },
             winit::event::TouchPhase::Cancelled => {
                 self.ohos_touches_active = self.ohos_touches_active.saturating_sub(1);
+                if let OhosTouch::Pointing { id: point_id } = self.ohos_touch
+                    && point_id == id
+                {
+                    self.on_mouse_button_input(winit::event::ElementState::Released, winit::event::MouseButton::Left);
+                }
             },
         }
         if self.ohos_touches_active == 0 {
