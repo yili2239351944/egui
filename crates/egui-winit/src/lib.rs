@@ -316,9 +316,6 @@ pub struct State {
     #[cfg(all(target_os = "linux", target_env = "ohos"))]
     ohos_last_pointer_press: Option<std::time::Instant>,
 
-    /// OHOS touch screens: when the multi-touch state was last logged (throttle).
-    #[cfg(all(target_os = "linux", target_env = "ohos"))]
-    ohos_multi_touch_logged: Option<std::time::Instant>,
 
     #[cfg(feature = "accesskit")]
     pub accesskit: Option<accesskit_winit::Adapter>,
@@ -720,8 +717,6 @@ impl State {
             ohos_pointer_down: 0,
             #[cfg(all(target_os = "linux", target_env = "ohos"))]
             ohos_last_pointer_press: None,
-            #[cfg(all(target_os = "linux", target_env = "ohos"))]
-            ohos_multi_touch_logged: None,
 
             #[cfg(feature = "accesskit")]
             accesskit: None,
@@ -3226,34 +3221,11 @@ impl State {
         if self.ohos_touches_active == 0 {
             self.ohos_touch = OhosTouch::None;
         }
-        self.log_ohos_multi_touch();
     }
 
     /// OHOS touch screens: one drag movement, replayed as a wheel scroll of
     /// the same direction and length.
     #[cfg(all(target_os = "linux", target_env = "ohos"))]
-    /// OHOS touch screens: log the previous pass’s pinch state once per pass while
-    /// two fingers are down, so the multi-touch pipeline is visible in hilog.
-    #[cfg(all(target_os = "linux", target_env = "ohos"))]
-    fn log_ohos_multi_touch(&mut self) {
-        if self.ohos_touches_active < 2 {
-            return;
-        }
-        let now = std::time::Instant::now();
-        if let Some(last) = self.ohos_multi_touch_logged
-            && now.duration_since(last).as_millis() < 250
-        {
-            return;
-        }
-        self.ohos_multi_touch_logged = Some(now);
-        let info = self.egui_ctx.input(|input| input.multi_touch());
-        log::debug!(
-            "egui-winit: ohos multi-touch touches={} info={:?}",
-            self.ohos_touches_active,
-            info.map(|i| (i.num_touches, i.zoom_delta, i.center_pos))
-        );
-    }
-
     fn on_ohos_touch_scroll(&mut self, window: &Window, dx: f64, dy: f64) {
         if dx == 0.0 && dy == 0.0 {
             return;
