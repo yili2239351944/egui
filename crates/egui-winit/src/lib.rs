@@ -2147,6 +2147,16 @@ impl State {
 
         self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
 
+        // OHOS touch diagnosis: what egui saw last pass while fingers are down. Read
+        // here, on the paint path — reading the context from the event path crashes.
+        #[cfg(all(target_os = "linux", target_env = "ohos"))]
+        if self.egui_ctx.input(|input| input.any_touches()) {
+            let state = self.egui_ctx.input(|input| {
+                (input.pointer.interact_pos(), input.multi_touch().map(|touch| (touch.num_touches, touch.zoom_delta)))
+            });
+            log::debug!("egui-winit: touch diag pos={:?} multi={:?}", state.0, state.1);
+        }
+
         // On Windows, a minimized window will have 0 width and height.
         // See: https://github.com/rust-windowing/winit/issues/208
         // This solves an issue where egui window positions would be changed when minimizing on Windows.
