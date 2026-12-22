@@ -3191,6 +3191,12 @@ impl State {
                 OhosTouch::Pointing { id: point_id } if point_id == id => {
                     self.on_cursor_moved(window, touch.location);
                 },
+                OhosTouch::Many => {
+                    // Two or more fingers are down: the pinch itself is egui's multi-touch,
+                    // but the pointer still follows the touches — the wheel service routes
+                    // by the pointer, and a vanished pointer leaves the pinch unrouted.
+                    self.on_cursor_moved(window, touch.location);
+                },
                 _ => {},
             },
             winit::event::TouchPhase::Ended => {
