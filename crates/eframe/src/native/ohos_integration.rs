@@ -466,6 +466,12 @@ impl<'app> OhosGlowWinitApp<'app> {
             None,
         );
 
+        // OHOS has one native window: child viewports are drawn inside it, never as
+        // OS windows. Say so, as the web integration does — the framework's window
+        // capability follows this flag, and a viewport it wrongly thinks is native
+        // draws in place while its input keeps the parent coordinates.
+        integration.egui_ctx.set_embed_viewports(true);
+
         {
             let event_loop_proxy = Arc::clone(&self.repaint_proxy);
             integration
