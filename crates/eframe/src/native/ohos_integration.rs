@@ -104,6 +104,7 @@ mod egl {
         ) -> EGLBoolean;
         fn eglSwapInterval(display: EGLDisplay, interval: EGLint) -> EGLBoolean;
         fn eglSwapBuffers(display: EGLDisplay, surface: EGLSurface) -> EGLBoolean;
+        fn eglQueryString(display: EGLDisplay, name: EGLint) -> *const std::ffi::c_char;
         fn eglDestroySurface(display: EGLDisplay, surface: EGLSurface) -> EGLBoolean;
         fn eglDestroyContext(display: EGLDisplay, ctx: EGLContext) -> EGLBoolean;
         fn eglTerminate(display: EGLDisplay) -> EGLBoolean;
@@ -195,6 +196,17 @@ mod egl {
                 }
 
                 log::info!("OHOS eframe: EGL {major}.{minor} initialized");
+                // Who actually renders: a GPU driver name here, a software rasterizer
+                // (SwiftShader/pixman) would explain a low frame rate.
+                const EGL_VENDOR: EGLint = 0x3053;
+                const EGL_VERSION: EGLint = 0x3054;
+                for (name, label) in [(EGL_VENDOR, "vendor"), (EGL_VERSION, "version")] {
+                    let value = eglQueryString(display, name);
+                    if !value.is_null() {
+                        let text = std::ffi::CStr::from_ptr(value).to_string_lossy();
+                        log::info!("OHOS eframe: EGL {label} {text}");
+                    }
+                }
                 Ok(Self {
                     display,
                     config,
